@@ -198,6 +198,32 @@ Graphics driver options:
         When this option isn't in use, touchHLE will try each in order and use
         the first one that works.
 
+Music library options:
+    --itunes-library=...
+        Path to an iTunes/Music library XML export ("iTunes Music Library.xml").
+        Apps that read the iPod music library (MPMediaQuery etc.) will see the
+        songs, play counts and playlists from this file. In iTunes, enable
+        Preferences > Advanced > "Share iTunes Library XML with other
+        applications" to keep this file up to date.
+
+        If the path contains spaces, put it in double quotes, e.g.
+        --itunes-library="E:\Music\iTunes\iTunes Music Library.xml"
+
+        If omitted, touchHLE looks for "iTunes Music Library.xml" in the
+        touchHLE folder and in the usual Music/iTunes folder in your home
+        directory. If none is found, apps see an empty library.
+
+Mouse options:
+    --wheel-pinch-sensitivity=...
+        The mouse wheel simulates a two-finger pinch gesture centred on the
+        cursor (scroll up = spread fingers = zoom in). This sets how far the
+        fingers move per wheel step. The default is 1.0.
+
+        This is a floating-point (decimal) number.
+
+    --disable-wheel-pinch
+        Ignore the mouse wheel.
+
 Debugging options:
     --disable-direct-memory-access
         Force dynarmic to always access guest memory via the memory access

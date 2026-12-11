@@ -129,6 +129,18 @@ pub enum FingerId {
     ButtonToTouch(crate::options::Button),
     StickToTouch,
     DpadToTouch,
+    /// The two simulated fingers of a mouse-wheel pinch gesture.
+    WheelPinch(u8),
+}
+
+/// State of a pinch gesture simulated with the mouse wheel.
+struct WheelPinch {
+    /// Centre of the gesture, in window (input) pixels.
+    center: (f32, f32),
+    /// Current distance of each finger from the centre, in window pixels.
+    half_spread: f32,
+    /// Time of the most recent wheel event.
+    last_event: Instant,
 }
 pub type Coords = (f32, f32);
 
@@ -242,6 +254,7 @@ pub struct Window {
     virtual_cursor_last: Option<(f32, f32, bool, bool)>,
     virtual_cursor_last_unsticky: Option<(f32, f32, Instant)>,
     virtual_accelerometer_last: Option<(f32, f32, bool)>,
+    wheel_pinch: Option<WheelPinch>,
     /// Whether or not we are on the "main" environment stack (rather than
     /// a coroutine stack). Checked in various functions to make sure that
     /// certain SDL functions (that call JNI functions) are on the main
@@ -397,6 +410,7 @@ impl Window {
             virtual_cursor_last: None,
             virtual_cursor_last_unsticky: None,
             virtual_accelerometer_last: None,
+            wheel_pinch: None,
             on_main_stack: true,
         };
 
@@ -842,8 +856,56 @@ impl Window {
                     log_dbg!("SDL TextInput {}", text);
                     Event::TextInput(TextInputEvent::Text(text))
                 }
+                E::MouseWheel {
+                    precise_y,
+                    direction,
+                    mouse_x,
+                    mouse_y,
+                    ..
+                } if options.wheel_pinch_sensitivity != 0.0 && precise_y != 0.0 => {
+                    let steps = if direction == sdl2::mouse::MouseWheelDirection::Flipped {
+                        -precise_y
+                    } else {
+                        precise_y
+                    };
+                    match self.wheel_pinch_step(
+                        (mouse_x as f32, mouse_y as f32),
+                        steps * options.wheel_pinch_sensitivity,
+                        now,
+                    ) {
+                        Some(events) => {
+                            for (is_down, fingers) in events {
+                                let map: HashMap<FingerId, Coords> = fingers
+                                    .into_iter()
+                                    .map(|(id, c)| (id, transform_input_coords(self, c, false)))
+                                    .collect();
+                                self.event_queue.push_back(if is_down {
+                                    Event::TouchesDown(map)
+                                } else {
+                                    Event::TouchesMove(map)
+                                });
+                            }
+                            continue;
+                        }
+                        None => continue,
+                    }
+                }
                 _ => continue,
             })
+        }
+
+        // End a mouse-wheel pinch once the wheel has been idle for a moment.
+        if let Some(pinch) = &self.wheel_pinch {
+            if now.duration_since(pinch.last_event) > Duration::from_millis(250) {
+                let fingers = Self::wheel_pinch_fingers(pinch);
+                self.wheel_pinch = None;
+                let map: HashMap<FingerId, Coords> = fingers
+                    .into_iter()
+                    .map(|(id, c)| (id, transform_input_coords(self, c, false)))
+                    .collect();
+                log_dbg!("Ending wheel pinch: {:?}", map);
+                self.event_queue.push_back(Event::TouchesUp(map));
+            }
         }
 
         if controller_updated {
@@ -866,6 +928,55 @@ impl Window {
                     _ => return,
                 });
         }
+    }
+
+    fn wheel_pinch_fingers(pinch: &WheelPinch) -> [(FingerId, Coords); 2] {
+        let (cx, cy) = pinch.center;
+        let d = pinch.half_spread;
+        [
+            (FingerId::WheelPinch(0), (cx - d, cy)),
+            (FingerId::WheelPinch(1), (cx + d, cy)),
+        ]
+    }
+
+    /// Handle one mouse wheel event as part of a simulated pinch gesture.
+    /// Returns touch events to send: (is_touch_down, finger positions in
+    /// window pixels).
+    #[allow(clippy::type_complexity)]
+    fn wheel_pinch_step(
+        &mut self,
+        cursor: (f32, f32),
+        steps: f32,
+        now: Instant,
+    ) -> Option<Vec<(bool, Vec<(FingerId, Coords)>)>> {
+        let (_, _, vw, vh) = self.viewport();
+        let size = (vw.min(vh) as f32).max(1.0);
+        // Fingers start fairly close together and move apart/together by a
+        // fixed fraction of the screen per wheel step, like a real pinch.
+        let start = size * 0.15;
+        let (min, max) = (size * 0.04, size * 0.48);
+        let step = size * 0.03 * steps;
+
+        let mut events = Vec::new();
+        if self.wheel_pinch.is_none() {
+            let pinch = WheelPinch {
+                center: cursor,
+                half_spread: start,
+                last_event: now,
+            };
+            events.push((true, Self::wheel_pinch_fingers(&pinch).to_vec()));
+            self.wheel_pinch = Some(pinch);
+        }
+        let pinch = self.wheel_pinch.as_mut().unwrap();
+        pinch.last_event = now;
+        let new_spread = (pinch.half_spread + step).clamp(min, max);
+        if new_spread == pinch.half_spread && events.is_empty() {
+            return None;
+        }
+        pinch.half_spread = new_spread;
+        events.push((false, Self::wheel_pinch_fingers(pinch).to_vec()));
+        log_dbg!("Wheel pinch step {}: half spread {}", steps, new_spread);
+        Some(events)
     }
 
     /// Pop an event from the queue (in FIFO order, except for high priority
