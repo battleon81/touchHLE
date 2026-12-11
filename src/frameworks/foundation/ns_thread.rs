@@ -259,18 +259,33 @@ pub fn _touchHLE_NSThreadInvocationHelper(env: &mut Environment, ns_thread_obj: 
     let thread_class = env.objc.get_known_class("NSThread", &mut env.mem);
     assert!(env.objc.class_is_subclass_of(class, thread_class));
 
-    () = msg![env; ns_thread_obj main];
-
-    env.objc
-        .borrow_mut::<NSThreadHostObject>(ns_thread_obj)
-        .finished = true;
-
+    // Read these before running the thread: some apps over-release the
+    // thread object while it runs (e.g. Song Summoner's loading spinner), so
+    // it may be gone, and its memory reused, by the time the thread ends.
     let &NSThreadHostObject {
         target,
         object,
         owned,
         ..
     } = env.objc.borrow(ns_thread_obj);
+
+    () = msg![env; ns_thread_obj main];
+
+    let still_alive = env
+        .objc
+        .get_host_object(ns_thread_obj)
+        .is_some_and(|h| h.as_any().is::<NSThreadHostObject>());
+    if still_alive {
+        env.objc
+            .borrow_mut::<NSThreadHostObject>(ns_thread_obj)
+            .finished = true;
+    } else {
+        log!(
+            "Warning: NSThread {:?} was deallocated while running, the app probably over-released it",
+            ns_thread_obj
+        );
+    }
+
     // The objects target and argument are retained during the execution
     // of the detached thread. They are released when the thread finally exits.
     release(env, object);
@@ -280,7 +295,7 @@ pub fn _touchHLE_NSThreadInvocationHelper(env: &mut Environment, ns_thread_obj: 
     let res = State::get(env).ns_threads.remove(&pthread);
     assert!(res.is_some());
 
-    if owned {
+    if owned && still_alive {
         // Releasing only if the object was owned
         // e.g. created with `detachNewThreadSelector:toTarget:withObject:`
         release(env, ns_thread_obj);
