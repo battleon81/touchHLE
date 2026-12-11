@@ -17,6 +17,7 @@ pub mod openal;
 mod symphonia_formats;
 
 pub use ima4::decode_ima4;
+pub use symphonia_formats::SymphoniaStream;
 
 use crate::fs::{Fs, GuestPath};
 use std::io::Cursor;

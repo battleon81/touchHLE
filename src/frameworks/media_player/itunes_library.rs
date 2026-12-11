@@ -35,8 +35,9 @@ pub struct Track {
     pub persistent_id: u64,
     /// Host filesystem path of the audio file, if it could be decoded from
     /// the `Location` URL.
-    #[allow(dead_code)] // for a future MPMusicPlayerController
     pub location: Option<PathBuf>,
+    /// Number of pictures embedded in the file, according to iTunes.
+    pub artwork_count: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +173,7 @@ impl Library {
                 compilation: b("Compilation"),
                 persistent_id: s("Persistent ID").map(|p| parse_pid(&p)).unwrap_or(0),
                 location: s("Location").and_then(|l| location_to_path(&l)),
+                artwork_count: n("Artwork Count"),
             };
             by_track_id.insert(n("Track ID"), lib.tracks.len());
             lib.tracks.push(track);

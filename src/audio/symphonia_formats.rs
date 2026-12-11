@@ -119,3 +119,105 @@ pub fn decode_symphonia_to_pcm(file: Cursor<Vec<u8>>) -> Result<SymphoniaDecoded
         channels: audio_spec.channels().count().try_into().unwrap(),
     })
 }
+
+/// Incremental decoder for a music file on the host filesystem, used for
+/// streaming playback (e.g. `MPMusicPlayerController`) so a whole song doesn't
+/// have to be decoded at once. Output is always 16-bit PCM, mono or stereo.
+pub struct SymphoniaStream {
+    reader: Box<dyn symphonia::core::formats::FormatReader>,
+    decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
+    track_id: u32,
+    tmp: Vec<u8>,
+}
+
+impl SymphoniaStream {
+    pub fn open_host_file(path: &std::path::Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = symphonia::core::formats::probe::Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(&ext.to_ascii_lowercase());
+        }
+        let reader = symphonia::default::get_probe()
+            .probe(&hint, mss, Default::default(), Default::default())
+            .map_err(|e| format!("unsupported format: {e}"))?;
+        let track = reader
+            .tracks()
+            .iter()
+            .find(|t| {
+                t.codec_params
+                    .as_ref()
+                    .and_then(|c| c.audio())
+                    .is_some_and(|a| a.codec != symphonia::core::codecs::audio::CODEC_ID_NULL_AUDIO)
+            })
+            .ok_or("no audio track")?;
+        let track_id = track.id;
+        let params = track.codec_params.as_ref().unwrap().audio().unwrap();
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &Default::default())
+            .map_err(|e| format!("unsupported codec: {e}"))?;
+        Ok(SymphoniaStream {
+            reader,
+            decoder,
+            track_id,
+            tmp: Vec::new(),
+        })
+    }
+
+    /// Decode the next packet. Returns (16-bit PCM bytes, sample rate,
+    /// channels (1 or 2)), or [None] at the end of the file or on an error.
+    pub fn next_chunk(&mut self) -> Option<(Vec<u8>, u32, u32)> {
+        loop {
+            let packet = match self.reader.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => return None,
+                Err(_) => return None,
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            let decoded = match self.decoder.decode(&packet) {
+                Ok(decoded) => decoded,
+                // A corrupt packet; skip it, like most players do.
+                Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
+                Err(_) => return None,
+            };
+            if decoded.frames() == 0 {
+                continue;
+            }
+            let rate = decoded.spec().rate();
+            let channels = decoded.spec().channels().count();
+            self.tmp.clear();
+            decoded.copy_bytes_to_vec_interleaved_as::<i16>(&mut self.tmp);
+            if channels <= 2 {
+                return Some((std::mem::take(&mut self.tmp), rate, channels as u32));
+            }
+            // Keep only the first two channels (front left/right).
+            let mut out = Vec::with_capacity(self.tmp.len() / channels * 2);
+            for frame in self.tmp.chunks_exact(channels * 2) {
+                out.extend_from_slice(&frame[0..4]);
+            }
+            return Some((out, rate, 2));
+        }
+    }
+
+    /// Seek to a time in seconds. Returns `false` if that wasn't possible.
+    pub fn seek(&mut self, seconds: f64) -> bool {
+        use symphonia::core::formats::{SeekMode, SeekTo};
+        let Some(time) = symphonia::core::units::Time::try_from_secs_f64(seconds.max(0.0)) else {
+            return false;
+        };
+        let ok = self
+            .reader
+            .seek(
+                SeekMode::Coarse,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(self.track_id),
+                },
+            )
+            .is_ok();
+        self.decoder.reset();
+        ok
+    }
+}

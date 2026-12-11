@@ -7,7 +7,10 @@
 
 use super::itunes_library::{self, Track};
 use crate::dyld::{ConstantExports, HostConstant};
+use crate::frameworks::core_graphics::cg_image::{self, CGImageRelease};
+use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::{ns_string, NSUInteger};
+use crate::image::Image;
 use crate::objc::{
     autorelease, id, msg, msg_class, nil, objc_classes, ClassExports, HostObject, NSZonePtr,
 };
@@ -106,7 +109,8 @@ pub fn track_property(track: &Track, property: &str) -> Option<PropValue> {
         MPMediaItemPropertyPlayCount => Some(Num(track.play_count)),
         MPMediaItemPropertySkipCount => Some(Num(track.skip_count)),
         MPMediaItemPropertyRating => Some(Num(track.rating / 20)),
-        // TODO: artwork (embedded ID3/MP4 images), lyrics, dates, asset URL
+        // Artwork is handled by artwork_for_track().
+        // TODO: lyrics, dates, asset URL
         _ => None,
     }
 }
@@ -121,6 +125,52 @@ pub fn prop_value_to_object(env: &mut Environment, value: Option<PropValue>) -> 
         }
         Some(PropValue::Num(n)) => msg_class![env; NSNumber numberWithUnsignedLongLong:n],
         Some(PropValue::Float(f)) => msg_class![env; NSNumber numberWithDouble:f],
+    }
+}
+
+pub struct ArtworkHostObject {
+    /// The encoded image (JPEG/PNG).
+    data: Vec<u8>,
+}
+impl HostObject for ArtworkHostObject {}
+
+/// Get an autoreleased `MPMediaItemArtwork` for a track, or `nil` if the song
+/// has no artwork.
+pub fn artwork_for_track(env: &mut Environment, track: usize) -> id {
+    if env
+        .framework_state
+        .media_player
+        .tracks_without_artwork
+        .contains(&track)
+    {
+        return nil;
+    }
+    let (path, embedded) = {
+        let t = &itunes_library::get(env).tracks[track];
+        (t.location.clone(), t.artwork_count > 0)
+    };
+    let Some(data) = path.and_then(|p| super::artwork::find_artwork(&p, embedded)) else {
+        env.framework_state
+            .media_player
+            .tracks_without_artwork
+            .insert(track);
+        return nil;
+    };
+    let class = env.objc.get_known_class("MPMediaItemArtwork", &mut env.mem);
+    let obj = env
+        .objc
+        .alloc_object(class, Box::new(ArtworkHostObject { data }), &mut env.mem);
+    autorelease(env, obj)
+}
+
+fn decode_artwork(env: &mut Environment, artwork: id) -> Option<Image> {
+    let data = &env.objc.borrow::<ArtworkHostObject>(artwork).data;
+    match Image::from_bytes(data) {
+        Ok(image) => Some(image),
+        Err(e) => {
+            log!("Warning: couldn't decode song artwork: {}", e);
+            None
+        }
     }
 }
 
@@ -148,7 +198,6 @@ pub fn item_for_track(env: &mut Environment, track: usize) -> id {
 }
 
 /// Get the track index of an `MPMediaItem`, if it is one.
-#[allow(dead_code)] // for a future MPMusicPlayerController
 pub fn track_of_item(env: &mut Environment, item: id) -> Option<usize> {
     if item == nil {
         return None;
@@ -190,6 +239,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)valueForProperty:(id)property { // NSString*
     let property = ns_string::to_rust_string(env, property).to_string();
     let track = env.objc.borrow::<MediaItemHostObject>(this).track;
+    if property == MPMediaItemPropertyArtwork {
+        let artwork = artwork_for_track(env, track);
+        log_dbg!("[(MPMediaItem*){:?} valueForProperty:artwork] => {:?}", this, artwork);
+        return artwork;
+    }
     let value = {
         let lib = itunes_library::get(env);
         track_property(&lib.tracks[track], &property)
@@ -206,6 +260,37 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)title {
     let title = ns_string::get_static_str(env, MPMediaItemPropertyTitle);
     msg![env; this valueForProperty:title]
+}
+
+@end
+
+@implementation MPMediaItemArtwork: NSObject
+
+- (id)imageWithSize:(CGSize)size {
+    let Some(image) = decode_artwork(env, this) else {
+        return nil;
+    };
+    let scaled = super::artwork::scale_to_fit(
+        &image,
+        size.width.round().max(1.0) as u32,
+        size.height.round().max(1.0) as u32,
+    );
+    let cg_image = cg_image::from_image(env, scaled);
+    let ui_image: id = msg_class![env; UIImage imageWithCGImage:cg_image];
+    CGImageRelease(env, cg_image);
+    ui_image
+}
+
+- (CGRect)bounds {
+    let (w, h) = decode_artwork(env, this).map_or((0, 0), |i| i.dimensions());
+    CGRect {
+        origin: CGPoint { x: 0.0, y: 0.0 },
+        size: CGSize { width: w as f32, height: h as f32 },
+    }
+}
+
+- (CGRect)imageCropRect {
+    msg![env; this bounds]
 }
 
 @end

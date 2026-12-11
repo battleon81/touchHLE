@@ -5,6 +5,7 @@
  */
 //! The Media Player framework.
 
+mod artwork;
 pub mod itunes_library;
 mod media_entity;
 mod media_item_collection;
@@ -44,10 +45,14 @@ pub struct State {
     library: Option<itunes_library::Library>,
     /// Cached `MPMediaItem` objects, keyed by track index.
     item_objects: std::collections::HashMap<usize, crate::objc::id>,
+    /// Tracks known to have no artwork, so their files aren't read again.
+    tracks_without_artwork: std::collections::HashSet<usize>,
+    music_player: music_player::State,
 }
 
 /// For use by `NSRunLoop`: check media players' status, send notifications if
 /// necessary.
 pub fn handle_players(env: &mut crate::Environment) {
     movie_player::handle_players(env);
+    music_player::handle_player(env);
 }
