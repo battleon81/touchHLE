@@ -191,6 +191,22 @@ fn objc_msgSend_inner(
         return;
     }
 
+    if !skip_initialize && super2.is_none() && env.objc.get_host_object(receiver).is_none() {
+        // Not an object touchHLE knows about: most likely it was already
+        // deallocated, or it's garbage. Rather than crash with no useful
+        // information, report where it came from and treat it like nil.
+        log!(
+            "Warning: [{:?} {}] sent to something that is not a live object (freed or garbage)! Treating it like nil. Thread {}, LR {:#x}, R0-R3 {:x?}.",
+            receiver,
+            selector.as_str(&env.mem),
+            env.current_thread,
+            env.cpu.regs()[crate::cpu::Cpu::LR],
+            &env.cpu.regs()[0..4],
+        );
+        env.cpu.regs_mut()[0..2].fill(0);
+        return;
+    }
+
     let orig_class = super2.unwrap_or_else(|| ObjC::read_isa(receiver, &env.mem));
     assert!(orig_class != nil);
     if !skip_initialize {
@@ -651,7 +667,7 @@ pub fn retain(env: &mut Environment, object: id) -> id {
     msg![env; object retain]
 }
 
-/// Shorthand for `() = msg![env; object release];`
+/// Shorthand for `let _: id = msg![env; object release];`
 pub fn release(env: &mut Environment, object: id) {
     if object == nil {
         // fast path
