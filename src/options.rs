@@ -62,6 +62,8 @@ pub struct Options {
     pub dumping_file: PathBuf,
     pub ignore_gl_errors: bool,
     pub zero_stack_after_guest_to_host_call: Option<u32>,
+    pub itunes_library: Option<PathBuf>,
+    pub wheel_pinch_sensitivity: f32,
 }
 
 impl Default for Options {
@@ -95,6 +97,8 @@ impl Default for Options {
             dumping_file: crate::paths::user_data_base_path().join("DUMP.txt"),
             ignore_gl_errors: false,
             zero_stack_after_guest_to_host_call: None,
+            itunes_library: None,
+            wheel_pinch_sensitivity: 1.0,
         }
     }
 }
@@ -256,6 +260,18 @@ impl Options {
             self.zero_stack_after_guest_to_host_call = Some(value.parse().map_err(|_| {
                 "Invalid value for --zero-stack-after-guest-to-host-call=".to_string()
             })?);
+        } else if let Some(path) = arg.strip_prefix("--itunes-library=") {
+            let path = unprotect_spaces(path.trim_matches('"'));
+            if path.is_empty() {
+                return Err("--itunes-library= requires a path".to_string());
+            }
+            self.itunes_library = Some(PathBuf::from(path));
+        } else if let Some(value) = arg.strip_prefix("--wheel-pinch-sensitivity=") {
+            self.wheel_pinch_sensitivity = value
+                .parse()
+                .map_err(|_| "Invalid value for --wheel-pinch-sensitivity=".to_string())?;
+        } else if arg == "--disable-wheel-pinch" {
+            self.wheel_pinch_sensitivity = 0.0;
         } else {
             return Ok(false);
         };
@@ -300,7 +316,7 @@ pub fn get_options_from_file<F: Read>(file: F, app_id: &str) -> Result<Option<St
         if line_options.is_empty() {
             return Ok(None);
         } else {
-            return Ok(Some(line_options.to_string()));
+            return Ok(Some(protect_quoted_spaces(line_options)));
         }
     }
     Ok(None)
@@ -333,4 +349,29 @@ fn parse_dump_options(options: &str) -> Result<DumpingOptions, String> {
         }
     }
     Ok(dumping_options)
+}
+
+/// Protect spaces inside double quotes, so that paths with spaces can be given
+/// in the options file, e.g.
+/// `--itunes-library="E:\Music\iTunes\iTunes Music Library.xml"`.
+/// The options string is later split on ASCII whitespace, so quoted spaces are
+/// replaced with a non-ASCII placeholder that [unprotect_spaces] turns back
+/// into spaces.
+fn protect_quoted_spaces(options: &str) -> String {
+    let mut in_quotes = false;
+    options
+        .chars()
+        .filter_map(|c| match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                None
+            }
+            ' ' if in_quotes => Some(QUOTED_SPACE),
+            c => Some(c),
+        })
+        .collect()
+}
+const QUOTED_SPACE: char = '\u{a0}';
+fn unprotect_spaces(arg: &str) -> String {
+    arg.replace(QUOTED_SPACE, " ")
 }

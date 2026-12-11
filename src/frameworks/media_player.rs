@@ -5,6 +5,7 @@
  */
 //! The Media Player framework.
 
+pub mod itunes_library;
 mod media_entity;
 mod media_item_collection;
 mod media_library;
@@ -27,13 +28,22 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         media_playlist::CLASSES,
         media_query::CLASSES,
     ],
-    constant_exports: &[movie_player::CONSTANTS, music_player::CONSTANTS],
+    constant_exports: &[
+        movie_player::CONSTANTS,
+        music_player::CONSTANTS,
+        media_entity::CONSTANTS,
+        media_playlist::CONSTANTS,
+    ],
     function_exports: &[],
 };
 
 #[derive(Default)]
 pub struct State {
     movie_player: movie_player::State,
+    /// The user's music library (see [itunes_library]), loaded on first use.
+    library: Option<itunes_library::Library>,
+    /// Cached `MPMediaItem` objects, keyed by track index.
+    item_objects: std::collections::HashMap<usize, crate::objc::id>,
 }
 
 /// For use by `NSRunLoop`: check media players' status, send notifications if
