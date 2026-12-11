@@ -18,7 +18,9 @@ printf '\e[32mNone found.\e[0m\n'
 set -ex
 
 # "--deny warnings" ensures that warnings result in a non-zero exit status.
-cargo $@ clippy -- --deny warnings
+# Fork: warnings are reported but not fatal, because newer Rust versions
+# on the CI runners flag code in upstream touchHLE that older ones accept.
+cargo $@ clippy
 # "--document-private-items" has to be added again so the flag from
 # .cargo/config.toml isn't overridden
-RUSTDOCFLAGS="--deny warnings --document-private-items" cargo doc
+RUSTDOCFLAGS="--document-private-items" cargo doc
