@@ -22,7 +22,10 @@ use crate::objc::{
 };
 use crate::Environment;
 
+pub mod ui_bar_items;
 pub mod ui_navigation_controller;
+pub mod ui_tab_bar_controller;
+pub mod ui_table_view_controller;
 
 #[derive(Default)]
 struct UIViewControllerHostObject {
@@ -37,8 +40,40 @@ struct UIViewControllerHostObject {
     /// of the nib by name, may be nil.
     /// `NSBundle*`
     bundle: id,
+    /// `NSString*`
+    title: id,
+    /// `UINavigationItem*`, created lazily
+    navigation_item: id,
+    /// `UITabBarItem*`, created lazily
+    tab_bar_item: id,
+    /// Parent (container) view controller, weak reference
+    parent: id,
 }
 impl HostObject for UIViewControllerHostObject {}
+
+/// Set the parent (container) view controller, e.g. when a view controller
+/// is pushed onto a `UINavigationController`. Weak reference.
+pub fn set_parent_view_controller(env: &mut Environment, vc: id, parent: id) {
+    env.objc.borrow_mut::<UIViewControllerHostObject>(vc).parent = parent;
+}
+
+/// Find the nearest ancestor view controller (including `vc` itself) that is
+/// a kind of `class_name`.
+fn find_ancestor_of_class(env: &mut Environment, vc: id, class_name: &str) -> id {
+    let class = env.objc.get_known_class(class_name, &mut env.mem);
+    let mut current = env.objc.borrow::<UIViewControllerHostObject>(vc).parent;
+    while current != nil {
+        let current_class: Class = msg![env; current class];
+        if env.objc.class_is_subclass_of(current_class, class) {
+            return current;
+        }
+        current = env
+            .objc
+            .borrow::<UIViewControllerHostObject>(current)
+            .parent;
+    }
+    nil
+}
 
 type UIModalTransitionStyle = NSInteger;
 
@@ -77,7 +112,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    let &UIViewControllerHostObject { view, nib_name, bundle } = env.objc.borrow(this);
+    let &UIViewControllerHostObject {
+        view,
+        nib_name,
+        bundle,
+        title,
+        navigation_item,
+        tab_bar_item,
+        parent: _,
+    } = env.objc.borrow(this);
 
     if view != nil {
         set_view_controller(env, view, nil);
@@ -85,6 +128,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, view);
     release(env, nib_name);
     release(env, bundle);
+    release(env, title);
+    release(env, navigation_item);
+    release(env, tab_bar_item);
 
     env.objc.dealloc_object(this, &mut env.mem);
 }
@@ -175,8 +221,61 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("[(UIViewController*){:?} viewDidDisappear:{}]", this, animated);
 }
 
+- (id)title {
+    env.objc.borrow::<UIViewControllerHostObject>(this).title
+}
 - (())setTitle:(id)title { // NSString *
-    todo_objc_setter!(this, to_rust_string(env, title));
+    let title: id = msg![env; title copy];
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<UIViewControllerHostObject>(this).title, title);
+    release(env, old);
+    // The navigation item mirrors the view controller's title.
+    let navigation_item = env.objc.borrow::<UIViewControllerHostObject>(this).navigation_item;
+    if navigation_item != nil {
+        () = msg![env; navigation_item setTitle:title];
+    }
+}
+
+- (id)navigationItem {
+    let navigation_item = env.objc.borrow::<UIViewControllerHostObject>(this).navigation_item;
+    if navigation_item != nil {
+        return navigation_item;
+    }
+    let title = env.objc.borrow::<UIViewControllerHostObject>(this).title;
+    let navigation_item: id = msg_class![env; UINavigationItem alloc];
+    let navigation_item: id = msg![env; navigation_item initWithTitle:title];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).navigation_item = navigation_item;
+    navigation_item
+}
+
+- (id)tabBarItem {
+    let tab_bar_item = env.objc.borrow::<UIViewControllerHostObject>(this).tab_bar_item;
+    if tab_bar_item != nil {
+        return tab_bar_item;
+    }
+    let title = env.objc.borrow::<UIViewControllerHostObject>(this).title;
+    let tab_bar_item: id = msg_class![env; UITabBarItem alloc];
+    let tab_bar_item: id = msg![env; tab_bar_item initWithTitle:title image:nil tag:0];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).tab_bar_item = tab_bar_item;
+    tab_bar_item
+}
+- (())setTabBarItem:(id)item { // UITabBarItem*
+    retain(env, item);
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<UIViewControllerHostObject>(this).tab_bar_item, item);
+    release(env, old);
+}
+
+- (id)parentViewController {
+    env.objc.borrow::<UIViewControllerHostObject>(this).parent
+}
+- (id)navigationController {
+    find_ancestor_of_class(env, this, "UINavigationController")
+}
+- (id)tabBarController {
+    find_ancestor_of_class(env, this, "UITabBarController")
+}
+
+- (bool)isViewLoaded {
+    env.objc.borrow::<UIViewControllerHostObject>(this).view != nil
 }
 - (())setEditing:(bool)editing {
     todo_objc_setter!(this, editing);
