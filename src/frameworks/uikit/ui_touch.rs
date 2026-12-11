@@ -10,8 +10,8 @@ use crate::frameworks::core_graphics::{CGPoint, CGRect};
 use crate::frameworks::foundation::{NSInteger, NSTimeInterval, NSUInteger};
 use crate::mem::MutVoidPtr;
 use crate::objc::{
-    autorelease, id, msg, msg_class, nil, objc_classes, release, retain, ClassExports, HostObject,
-    NSZonePtr,
+    autorelease, id, msg, msg_class, nil, objc_classes, release, retain, Class, ClassExports,
+    HostObject, NSZonePtr,
 };
 use crate::window::{Coords, Event, FingerId};
 use crate::Environment;
@@ -27,6 +27,9 @@ pub const UITouchPhaseEnded: UITouchPhase = 3;
 #[derive(Default)]
 pub struct State {
     current_touches: HashMap<FingerId, id>,
+    /// Set while the mouse wheel is scrolling a scroll view directly, so the
+    /// simulated pinch touches for those wheel events must be dropped.
+    wheel_scrolling: bool,
 }
 
 pub(super) struct UITouchHostObject {
@@ -108,8 +111,89 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
+/// [super::handle_events] forwards mouse wheel events to this function.
+/// If there's a scroll view under the cursor, it's scrolled directly, and the
+/// simulated pinch gesture for this wheel event is suppressed. Otherwise the
+/// pinch gesture goes to the app as usual (e.g. for zooming a game map).
+pub fn handle_wheel(env: &mut Environment, location: Coords, steps: f32) {
+    let state = &env.framework_state.uikit.ui_touch;
+    let pinch_in_progress = state
+        .current_touches
+        .keys()
+        .any(|finger_id| matches!(finger_id, FingerId::WheelPinch(_)));
+    if pinch_in_progress && !state.wheel_scrolling {
+        // A pinch was already started on something else, let it finish.
+        return;
+    }
+
+    let location = CGPoint {
+        x: location.0,
+        y: location.1,
+    };
+    let scroll_view_class = env.objc.get_known_class("UIScrollView", &mut env.mem);
+    let windows = env.framework_state.uikit.ui_view.ui_window.windows.clone();
+    let mut scroll_view = nil;
+    for window in windows.into_iter().rev() {
+        let location_in_window: CGPoint = msg![env; window convertPoint:location fromWindow:nil];
+        let inside: bool = msg![env; window pointInside:location_in_window withEvent:nil];
+        if !inside {
+            continue;
+        }
+        let mut view: id = msg![env; window hitTest:location_in_window withEvent:nil];
+        while view != nil {
+            let class: Class = msg![env; view class];
+            if env.objc.class_is_subclass_of(class, scroll_view_class) {
+                let enabled: bool = msg![env; view isScrollEnabled];
+                if enabled {
+                    scroll_view = view;
+                    break;
+                }
+            }
+            view = msg![env; view superview];
+        }
+        break;
+    }
+
+    if scroll_view == nil {
+        env.framework_state.uikit.ui_touch.wheel_scrolling = false;
+        return;
+    }
+    env.framework_state.uikit.ui_touch.wheel_scrolling = true;
+
+    // Wheel away from the user = see earlier content. One step is a bit more
+    // than one table row.
+    let pool: id = msg_class![env; NSAutoreleasePool new];
+    super::ui_view::ui_scroll_view::scroll_by(env, scroll_view, 0.0, -steps * 60.0);
+    release(env, pool);
+}
+
 /// [super::handle_events] will forward touch events to this function.
 pub fn handle_event(env: &mut Environment, event: Event) {
+    // Drop the simulated wheel-pinch touches while the wheel is being used
+    // to scroll a scroll view (see handle_wheel).
+    let event = if env.framework_state.uikit.ui_touch.wheel_scrolling {
+        let (kind, mut map) = match event {
+            Event::TouchesDown(map) => (0, map),
+            Event::TouchesMove(map) => (1, map),
+            Event::TouchesUp(map) => (2, map),
+            _ => unreachable!(),
+        };
+        let before = map.len();
+        map.retain(|finger_id, _| !matches!(finger_id, FingerId::WheelPinch(_)));
+        if kind == 2 && map.len() != before {
+            env.framework_state.uikit.ui_touch.wheel_scrolling = false;
+        }
+        if map.is_empty() {
+            return;
+        }
+        match kind {
+            0 => Event::TouchesDown(map),
+            1 => Event::TouchesMove(map),
+            _ => Event::TouchesUp(map),
+        }
+    } else {
+        event
+    };
     // before processing anything, we mark all current touches as stationary
     let current_touches = &env.framework_state.uikit.ui_touch.current_touches;
     for &touch in (*current_touches).values() {

@@ -172,6 +172,11 @@ pub enum Event {
     TouchesDown(HashMap<FingerId, Coords>),
     TouchesMove(HashMap<FingerId, Coords>),
     TouchesUp(HashMap<FingerId, Coords>),
+    /// Mouse wheel moved by this many steps (positive: away from the user) at
+    /// this location. UIKit uses it to scroll scroll views directly. It is
+    /// always followed by the touch events of the simulated pinch gesture,
+    /// which UIKit ignores if it scrolled something.
+    Wheel(Coords, f32),
     /// User pressed F12, requesting that execution be paused and the debugger
     /// take over.
     EnterDebugger,
@@ -868,6 +873,10 @@ impl Window {
                     } else {
                         precise_y
                     };
+                    let wheel_location =
+                        transform_input_coords(self, (mouse_x as f32, mouse_y as f32), false);
+                    self.event_queue
+                        .push_back(Event::Wheel(wheel_location, steps));
                     match self.wheel_pinch_step(
                         (mouse_x as f32, mouse_y as f32),
                         steps * options.wheel_pinch_sensitivity,

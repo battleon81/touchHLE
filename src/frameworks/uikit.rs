@@ -65,10 +65,14 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ui_view::ui_picker_view::CLASSES,
         ui_view::ui_scroll_view::CLASSES,
         ui_view::ui_scroll_view::ui_text_view::CLASSES,
+        ui_view::ui_scroll_view::ui_table_view::CLASSES,
         ui_view::ui_web_view::CLASSES,
         ui_view::ui_window::CLASSES,
         ui_view_controller::CLASSES,
         ui_view_controller::ui_navigation_controller::CLASSES,
+        ui_view_controller::ui_bar_items::CLASSES,
+        ui_view_controller::ui_tab_bar_controller::CLASSES,
+        ui_view_controller::ui_table_view_controller::CLASSES,
     ],
     constant_exports: &[
         ui_application::CONSTANTS,
@@ -116,6 +120,7 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
             Event::TouchesDown(..) | Event::TouchesMove(..) | Event::TouchesUp(..) => {
                 ui_touch::handle_event(env, event)
             }
+            Event::Wheel(location, steps) => ui_touch::handle_wheel(env, location, steps),
             Event::AppWillResignActive => {
                 // Getting this event means touchHLE is becoming inactive, e.g.
                 // due to switching apps. The obvious way to handle this would
