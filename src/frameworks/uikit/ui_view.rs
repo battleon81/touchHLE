@@ -288,6 +288,15 @@ pub const CLASSES: ClassExports = objc_classes! {
         let delay: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationDelay))];
         let repeat_count: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationRepeatCount))];
         let repeat_autoreverses: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationRepeatAutoreverses))];
+        if animations.is_empty() && animation_delegate != nil {
+            // Nothing will actually animate (e.g. only changes touchHLE can't
+            // animate yet), so no CAAnimation will ever tell the delegate the
+            // block finished. Like iOS, notify it on the next run loop pass,
+            // otherwise apps waiting for the did-stop callback hang.
+            let sel = env.objc.lookup_selector("_touchHLE_notifyWithoutAnimations").unwrap();
+            let delay: f64 = 0.0;
+            () = msg![env; animation_delegate performSelector:sel withObject:nil afterDelay:delay];
+        }
         for (layer, animation) in animations {
             log_dbg!("[UIView commitAnimations] adding animation {:?} to layer {:?}", animation, layer);
             () = msg![env; animation setDelegate:animation_delegate];
@@ -958,6 +967,29 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, animation_id);
     release(env, delegate);
     env.objc.dealloc_object(this, &mut env.mem)
+}
+
+// Used when an animation block contains no animations, see commitAnimations.
+- (())_touchHLE_notifyWithoutAnimations {
+    let UIViewAnimationDelegateHostObject {
+        delegate,
+        will_start_selector,
+        did_stop_selector,
+        context,
+        animation_id,
+        ..
+    } = *env.objc.borrow::<UIViewAnimationDelegateHostObject>(this);
+    if delegate == nil {
+        return;
+    }
+    if let Some(will_start_selector) = will_start_selector {
+        () = msg_send(env, (delegate, will_start_selector, animation_id, context));
+    }
+    if let Some(did_stop_selector) = did_stop_selector {
+        let finished: id = msg_class![env; NSNumber numberWithBool:true];
+        log_dbg!("Notifying delegate {:?} {} (no animations)", delegate, did_stop_selector.as_str(&env.mem));
+        () = msg_send(env, (delegate, did_stop_selector, animation_id, finished, context));
+    }
 }
 
 // CAAnimationDelegate protocol implementation

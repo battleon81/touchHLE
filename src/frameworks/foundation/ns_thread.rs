@@ -119,6 +119,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     detach_new_thread_inner(env, selector, target, object, /* tolerate_type_mismatch: */ false)
 }
 
++ (())exit {
+    // TODO: really terminate the thread. touchHLE can't currently unwind a
+    // guest thread from host code, but apps usually call this as the last
+    // thing in the thread's entry point, so returning normally lets the
+    // thread finish the same way.
+    log!(
+        "TODO: [NSThread exit] on thread {}, returning to the caller instead",
+        env.current_thread
+    );
+}
+
 + (bool)isMainThread {
     env.current_thread == 0
 }
