@@ -5,13 +5,15 @@
  */
 //! `UIScrollView`.
 
+pub mod ui_table_view;
 pub mod ui_text_view;
-use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::NSInteger;
 use crate::objc::{
     id, impl_HostObject_with_superclass, msg, nil, objc_classes, todo_objc_setter, ClassExports,
     NSZonePtr, SEL,
 };
+use crate::Environment;
 
 type UIScrollViewIndicatorStyle = NSInteger;
 
@@ -36,6 +38,41 @@ impl Default for UIScrollViewHostObject {
                 height: 0.0,
             },
         }
+    }
+}
+
+/// Scroll a scroll view by a delta (in points), clamped to its content, and
+/// notify the delegate. Used for mouse wheel scrolling.
+pub fn scroll_by(env: &mut Environment, scroll_view: id, dx: CGFloat, dy: CGFloat) {
+    let bounds: CGRect = msg![env; scroll_view bounds];
+    let offset: CGPoint = msg![env; scroll_view contentOffset];
+    let content_size: CGSize = msg![env; scroll_view contentSize];
+    let new_offset = CGPoint {
+        x: (offset.x + dx)
+            .min(content_size.width - bounds.size.width)
+            .max(0.0),
+        y: (offset.y + dy)
+            .min(content_size.height - bounds.size.height)
+            .max(0.0),
+    };
+    if new_offset == offset {
+        return;
+    }
+    () = msg![env; scroll_view setContentOffset:new_offset];
+    notify_did_scroll(env, scroll_view);
+}
+
+fn notify_did_scroll(env: &mut Environment, scroll_view: id) {
+    let delegate: id = msg![env; scroll_view delegate];
+    if delegate == nil {
+        return;
+    }
+    let sel: SEL = env
+        .objc
+        .register_host_selector("scrollViewDidScroll:".to_string(), &mut env.mem);
+    let responds: bool = msg![env; delegate respondsToSelector:sel];
+    if responds {
+        () = msg![env; delegate scrollViewDidScroll:scroll_view];
     }
 }
 
@@ -64,6 +101,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO
 }
 
+- (bool)isScrollEnabled {
+    env.objc.borrow::<UIScrollViewHostObject>(this).scroll_enabled
+}
 - (bool)scrollEnabled {
     env.objc.borrow::<UIScrollViewHostObject>(this).scroll_enabled
 }
@@ -152,15 +192,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("content offset: old {:?}, new {:?}", offset, new_content_offset);
     if new_content_offset != offset {
         () = msg![env; this setContentOffset:new_content_offset];
-
-        let delegate: id = msg![env; this delegate];
-        let sel: SEL = env
-            .objc
-            .register_host_selector("scrollViewDidScroll:".to_string(), &mut env.mem);
-        let responds: bool = msg![env; delegate respondsToSelector:sel];
-        if responds {
-            () = msg![env; delegate scrollViewDidScroll:this];
-        }
+        notify_did_scroll(env, this);
     }
 }
 

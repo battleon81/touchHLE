@@ -87,6 +87,7 @@ pub(super) struct UIViewHostObject {
     clears_context_before_drawing: bool,
     user_interaction_enabled: bool,
     multiple_touch_enabled: bool,
+    autoresizing_mask: NSUInteger,
 }
 impl HostObject for UIViewHostObject {}
 impl Default for UIViewHostObject {
@@ -102,6 +103,7 @@ impl Default for UIViewHostObject {
             clears_context_before_drawing: true,
             user_interaction_enabled: true,
             multiple_touch_enabled: false,
+            autoresizing_mask: 0,
         }
     }
 }
@@ -143,6 +145,72 @@ fn init_common(env: &mut Environment, this: id) -> id {
     env.framework_state.uikit.ui_view.views.push(this);
 
     this
+}
+
+/// Resize the subviews of `view` according to their autoresizing masks, after
+/// `view` changed size from `old_size`.
+///
+/// touchHLE doesn't do this automatically on every frame change (yet), but
+/// some UIKit classes (e.g. `UITableViewCell`) call this where real UIKit
+/// would rely on it.
+pub fn autoresize_subviews(env: &mut Environment, view: id, old_size: CGSize) {
+    const FLEXIBLE_LEFT_MARGIN: NSUInteger = 1 << 0;
+    const FLEXIBLE_WIDTH: NSUInteger = 1 << 1;
+    const FLEXIBLE_RIGHT_MARGIN: NSUInteger = 1 << 2;
+    const FLEXIBLE_TOP_MARGIN: NSUInteger = 1 << 3;
+    const FLEXIBLE_HEIGHT: NSUInteger = 1 << 4;
+    const FLEXIBLE_BOTTOM_MARGIN: NSUInteger = 1 << 5;
+
+    let new_size = {
+        let bounds: CGRect = msg![env; view bounds];
+        bounds.size
+    };
+    let dw = new_size.width - old_size.width;
+    let dh = new_size.height - old_size.height;
+    if dw == 0.0 && dh == 0.0 {
+        return;
+    }
+    let subviews = env.objc.borrow::<UIViewHostObject>(view).subviews.clone();
+    for subview in subviews {
+        let mask = env
+            .objc
+            .borrow::<UIViewHostObject>(subview)
+            .autoresizing_mask;
+        if mask == 0 {
+            continue;
+        }
+        let mut frame: CGRect = msg![env; subview frame];
+        // Distribute the change among the flexible parts.
+        fn distribute(delta: CGFloat, flex: [bool; 3]) -> [CGFloat; 3] {
+            let n = flex.iter().filter(|&&f| f).count();
+            if n == 0 {
+                return [0.0; 3];
+            }
+            let share = delta / n as CGFloat;
+            flex.map(|f| if f { share } else { 0.0 })
+        }
+        let [dx, dwidth, _] = distribute(
+            dw,
+            [
+                mask & FLEXIBLE_LEFT_MARGIN != 0,
+                mask & FLEXIBLE_WIDTH != 0,
+                mask & FLEXIBLE_RIGHT_MARGIN != 0,
+            ],
+        );
+        let [dy, dheight, _] = distribute(
+            dh,
+            [
+                mask & FLEXIBLE_TOP_MARGIN != 0,
+                mask & FLEXIBLE_HEIGHT != 0,
+                mask & FLEXIBLE_BOTTOM_MARGIN != 0,
+            ],
+        );
+        frame.origin.x += dx;
+        frame.origin.y += dy;
+        frame.size.width += dwidth;
+        frame.size.height += dheight;
+        () = msg![env; subview setFrame:frame];
+    }
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -418,6 +486,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)viewWithTag:(NSInteger)tag {
+    // Like UIKit, this searches the whole subtree (depth-first), not just
+    // the direct subviews.
     let &UIViewHostObject {
         ref subviews,
         tag: view_tag,
@@ -426,9 +496,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     if view_tag == tag {
         return this;
     }
+    let subviews = subviews.clone();
     for view in subviews {
-        if env.objc.borrow::<UIViewHostObject>(*view).tag == tag {
-            return *view;
+        let found: id = msg![env; view viewWithTag:tag];
+        if found != nil {
+            return found;
         }
     }
     nil
@@ -634,6 +706,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         clears_context_before_drawing: _,
         user_interaction_enabled: _,
         multiple_touch_enabled: _,
+        autoresizing_mask: _,
     } = std::mem::take(env.objc.borrow_mut(this));
 
     release(env, layer);
@@ -901,8 +974,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this_layer convertRect:rect toLayer:other_layer]
 }
 
+- (NSUInteger)autoresizingMask {
+    env.objc.borrow::<UIViewHostObject>(this).autoresizing_mask
+}
 - (())setAutoresizingMask:(NSUInteger)mask {
-    todo_objc_setter!(this, mask);
+    env.objc.borrow_mut::<UIViewHostObject>(this).autoresizing_mask = mask;
 }
 - (())setAutoresizesSubviews:(bool)enabled {
     todo_objc_setter!(this, enabled);
