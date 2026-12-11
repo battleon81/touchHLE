@@ -381,6 +381,7 @@ impl Font {
         text: &str,
         wrap: Option<(f32, WrapMode)>,
     ) -> (f32, f32) {
+        let text = &*strip_nuls(text);
         let lines = self.break_lines(font_size, text, wrap);
 
         let width = lines
@@ -405,6 +406,7 @@ impl Font {
         alignment: TextAlignment,
         mut draw_glyph: F,
     ) {
+        let text = &*strip_nuls(text);
         let lines = self.break_lines(font_size, text, wrap);
 
         let mut baseline = origin.1 + self.v_metrics_scaled(font_size).ascent;
@@ -628,5 +630,16 @@ impl Font {
 
             draw_glyph(raster_glyph);
         }
+    }
+}
+
+/// NUL characters are invisible and take up no space when iPhone OS draws
+/// text, but would be drawn as "missing glyph" boxes here. Some apps draw
+/// strings made from fixed-size, NUL-padded buffers, so remove them.
+fn strip_nuls(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\0') {
+        std::borrow::Cow::Owned(text.replace('\0', ""))
+    } else {
+        std::borrow::Cow::Borrowed(text)
     }
 }

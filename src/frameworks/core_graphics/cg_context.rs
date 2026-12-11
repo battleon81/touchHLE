@@ -224,6 +224,35 @@ fn CGContextClipToRect(env: &mut Environment, context: CGContextRef, rect: CGRec
     todo!();
 }
 
+// Paths are not implemented yet. These stubs let apps that build a path only
+// to clip to it (e.g. rounded corners on a thumbnail) draw unclipped instead
+// of crashing.
+fn CGContextBeginPath(_env: &mut Environment, _context: CGContextRef) {
+    log_once!("TODO: CGContextBeginPath and other path functions (ignored)");
+}
+fn CGContextMoveToPoint(_env: &mut Environment, _context: CGContextRef, _x: CGFloat, _y: CGFloat) {}
+fn CGContextAddLineToPoint(
+    _env: &mut Environment,
+    _context: CGContextRef,
+    _x: CGFloat,
+    _y: CGFloat,
+) {
+}
+fn CGContextAddArcToPoint(
+    _env: &mut Environment,
+    _context: CGContextRef,
+    _x1: CGFloat,
+    _y1: CGFloat,
+    _x2: CGFloat,
+    _y2: CGFloat,
+    _radius: CGFloat,
+) {
+}
+fn CGContextClosePath(_env: &mut Environment, _context: CGContextRef) {}
+fn CGContextClip(_env: &mut Environment, _context: CGContextRef) {
+    log_once!("TODO: CGContextClip (ignored, drawing is not clipped)");
+}
+
 pub fn CGContextConcatCTM(
     env: &mut Environment,
     context: CGContextRef,
@@ -442,6 +471,12 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextFillRect(_, _)),
     export_c_func!(CGContextClearRect(_, _)),
     export_c_func!(CGContextClipToRect(_, _)),
+    export_c_func!(CGContextBeginPath(_)),
+    export_c_func!(CGContextMoveToPoint(_, _, _)),
+    export_c_func!(CGContextAddLineToPoint(_, _, _)),
+    export_c_func!(CGContextAddArcToPoint(_, _, _, _, _, _)),
+    export_c_func!(CGContextClosePath(_)),
+    export_c_func!(CGContextClip(_)),
     export_c_func!(CGContextConcatCTM(_, _)),
     export_c_func!(CGContextGetCTM(_)),
     export_c_func!(CGContextRotateCTM(_, _)),
