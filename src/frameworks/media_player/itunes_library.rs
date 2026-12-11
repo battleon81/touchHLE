@@ -117,7 +117,12 @@ impl Library {
             let Some(t) = track.as_dictionary() else {
                 continue;
             };
-            let s = |k: &str| t.get(k).and_then(|v| v.as_string()).map(|s| s.to_string());
+            let s = |k: &str| {
+                t.get(k)
+                    .and_then(|v| v.as_string())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
             let n = |k: &str| {
                 t.get(k)
                     .and_then(|v| v.as_signed_integer())
@@ -140,15 +145,21 @@ impl Library {
                 continue;
             }
 
-            let title = s("Name").unwrap_or_default();
+            let title = s("Name").unwrap_or_else(|| "Unknown Song".to_string());
             let sort_title = sort_key(&s("Sort Name").unwrap_or_else(|| title.clone()));
+            // A real iPod library gives nil for missing tags, but the game
+            // (and the iPod app) show "Unknown ..." instead. The game crashes
+            // on a nil artist, so fill these in.
+            let artist = s("Artist")
+                .or_else(|| s("Album Artist"))
+                .unwrap_or_else(|| "Unknown Artist".to_string());
             let track = Track {
                 sort_title,
                 title,
-                artist: s("Artist"),
-                album: s("Album"),
-                album_artist: s("Album Artist"),
-                genre: s("Genre"),
+                album_artist: Some(s("Album Artist").unwrap_or_else(|| artist.clone())),
+                artist: Some(artist),
+                album: Some(s("Album").unwrap_or_else(|| "Unknown Album".to_string())),
+                genre: Some(s("Genre").unwrap_or_else(|| "Unknown Genre".to_string())),
                 composer: s("Composer"),
                 total_time: n("Total Time"),
                 play_count: n("Play Count"),
